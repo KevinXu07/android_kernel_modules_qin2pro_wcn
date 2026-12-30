@@ -235,6 +235,10 @@ static netdev_tx_t sprdwl_start_xmit(struct sk_buff *skb, struct net_device *nde
 	 * Workaround way: Put eap failure frame to high queue
 	 * by use tx mgmt cmd
 	 */
+#ifndef SIPC_SUPPORT
+	/* Marlin3 TX_DATA (72) does not exist in the Marlin2 firmware.
+	 * Marlin2 EAPOL uses the same inline data channel as Ethernet.
+	 */
 	/* send 802.1x or WAPI frame from cmd channel */
 	if (skb->protocol == cpu_to_be16(ETH_P_PAE) ||
 		skb->protocol == cpu_to_be16(WAPI_TYPE)) {
@@ -249,6 +253,7 @@ static netdev_tx_t sprdwl_start_xmit(struct sk_buff *skb, struct net_device *nde
 		if (!ret)
 			return NETDEV_TX_OK;
 	}
+#endif
 
 	/*do not send packet before connected*/
 	if ((vif->mode == SPRDWL_MODE_STATION && vif->sm_state != SPRDWL_CONNECTED) ||
@@ -304,6 +309,23 @@ static netdev_tx_t sprdwl_start_xmit(struct sk_buff *skb, struct net_device *nde
 	/* sprdwl_send_data: offset use 2 for cp bytes align */
 	ret = sprdwl_send_data(vif, msg, skb, 2);
 #else
+#ifdef SIPC_SUPPORT
+	if (intf->priv->hw_type == SPRDWL_HW_SIPC) {
+		unsigned int packet_len = skb->len;
+
+		ret = sprdwl_send_data(vif, msg, skb, 0);
+		if (ret) {
+			ndev->stats.tx_dropped++;
+			dev_kfree_skb(skb);
+			sprdwl_intf_free_msg_buf(vif->priv, msg);
+		} else {
+			ndev->stats.tx_packets++;
+			ndev->stats.tx_bytes += packet_len;
+		}
+		/* The inline copy completes ownership here; skb may be freed. */
+		return NETDEV_TX_OK;
+	}
+#endif
 	ret = sprdwl_send_data(vif, msg, skb, 0);
 #endif /* SC2355_FTR */
 	if (ret) {

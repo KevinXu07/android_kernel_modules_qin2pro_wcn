@@ -16,6 +16,9 @@
  */
 
 #include <linux/skbuff.h>
+#ifdef SIPC_SUPPORT
+#include <linux/swcnblk.h>
+#endif
 
 #include "sprdwl.h"
 #include "txrx.h"
@@ -30,6 +33,56 @@
 #include "tcp_ack.h"
 #include "core_sc2355.h"
 #include "tx_msg_sc2355.h"
+
+#ifdef SIPC_SUPPORT
+/* Marlin2 consumes inline Ethernet frames in SIPC channel 8, not
+ * Marlin3 MSDU descriptors/physical-address lists. The Qin kernel's
+ * swcnblk pool uses a 32-byte transport reserve. Independently, stock
+ * sprdwl_send_data reserves 32 bytes after the data header/alignment
+ * for firmware to construct the 802.11 header; plen includes that space.
+ * On failure the caller retains both skb and msg; on success this
+ * synchronous copy has no outstanding DMA/firmware ownership of them.
+ */
+static int sprdwl_marlin2_send_data(struct sprdwl_vif *vif,
+				  struct sprdwl_msg_buf *msg,
+				  struct sk_buff *skb)
+{
+	struct swcnblk_blk blk;
+	struct sprdwl_data_hdr *hdr;
+	u16 len = sizeof(*hdr) + 2 + 32 + skb->len;
+	u8 channel = vif->mode <= SPRDWL_MODE_AP ? 8 : 9;
+	int ret;
+
+	if (skb_is_nonlinear(skb) && skb_linearize(skb))
+		return -ENOMEM;
+	if (skb->ip_summed == CHECKSUM_PARTIAL && skb_checksum_help(skb))
+		return -EINVAL;
+	ret = swcnblk_get(3, channel, &blk, 0);
+	if (ret)
+		return ret;
+	if (len + 32 > blk.length) {
+		swcnblk_put(3, channel, &blk);
+		return -EMSGSIZE;
+	}
+	memset(blk.addr, 0, 32);
+	hdr = (struct sprdwl_data_hdr *)((u8 *)blk.addr + 32);
+	memset(hdr, 0, sizeof(*hdr) + 2 + 32);
+	hdr->common.type = SPRDWL_TYPE_DATA;
+	hdr->common.ctx_id = vif->mode;
+	hdr->info1 = 2;
+	hdr->plen = cpu_to_le16(len);
+	memcpy((u8 *)hdr + sizeof(*hdr) + 2 + 32, skb->data, skb->len);
+	blk.length = len + 32;
+	ret = swcnblk_send(3, channel, &blk);
+	if (ret) {
+		swcnblk_put(3, channel, &blk);
+		return ret;
+	}
+	dev_kfree_skb_any(skb);
+	sprdwl_intf_free_msg_buf(vif->priv, msg);
+	return 0;
+}
+#endif
 
 /* if err, the caller judge the skb if need free,
  * here just free the msg buf to the freelist
@@ -48,6 +101,10 @@ int sprdwl_send_data(struct sprdwl_vif *vif, struct sprdwl_msg_buf *msg,
 
 	intf = (struct sprdwl_intf *)vif->priv->hw_priv;
 
+#ifdef SIPC_SUPPORT
+	if (intf->priv->hw_type == SPRDWL_HW_SIPC)
+		return sprdwl_marlin2_send_data(vif, msg, skb);
+#endif
 	buf = skb->data;
 /*TODO temp for MARLIN2*/
 #ifndef SC2355_FTR
@@ -128,7 +185,7 @@ void sprdwl_rx_send_cmd_process(struct sprdwl_priv *priv, void *data, int len,
 
 	if (unlikely(!priv)) {
 		wl_err("%s priv not init.\n", __func__);
-	} else if (ctx_id > STAP_MODE_P2P_DEVICE) {
+	} else if (ctx_id > SPRDWL_RX_CTX_MAX) {
 		wl_err("%s [ctx_id %d]RX err\n", __func__, ctx_id);
 	} else {
 		vif = ctx_id_to_vif(priv, ctx_id);

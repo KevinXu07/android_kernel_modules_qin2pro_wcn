@@ -776,6 +776,17 @@ static int sprdwl_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev,
 				   struct key_params *params)
 {
 	struct sprdwl_vif *vif = netdev_priv(ndev);
+#ifdef SIPC_SUPPORT
+	u8 key_seq[8] = { 0 };
+
+	/* cfg80211 CCMP supplies six bytes; do not read eight from that
+	 * allocation just because the firmware field is eight bytes wide.
+	 */
+	if (params->seq_len < 0 || params->seq_len > sizeof(key_seq))
+		return -EINVAL;
+	if (params->seq_len && params->seq)
+		memcpy(key_seq, params->seq, params->seq_len);
+#endif
 
 	vif->key_index[pairwise] = key_index;
 	vif->key_len[pairwise][key_index] = params->key_len;
@@ -788,7 +799,12 @@ static int sprdwl_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev,
 					       params->key, params->key_len);
 	else
 		return sprdwl_add_cipher_key(vif, pairwise, key_index,
-					     params->cipher, params->seq,
+					     params->cipher,
+#ifdef SIPC_SUPPORT
+					     key_seq,
+#else
+					     params->seq,
+#endif
 					     mac_addr);
 }
 
@@ -1088,8 +1104,12 @@ static int sprdwl_cfg80211_get_station(struct wiphy *wiphy,
 {
 	struct sprdwl_vif *vif = netdev_priv(ndev);
 	struct sprdwl_cmd_get_station sta;
+#ifdef SIPC_SUPPORT
+	int i;
+#else
 	struct sprdwl_rate_info *tx_rate;
 	struct sprdwl_rate_info *rx_rate;
+#endif
 	int ret;
 
 	sinfo->filled |= BIT(NL80211_STA_INFO_TX_BYTES) |
@@ -1106,6 +1126,22 @@ static int sprdwl_cfg80211_get_station(struct wiphy *wiphy,
 				 &sta);
 	if (ret)
 		goto out;
+#ifdef SIPC_SUPPORT
+	sinfo->signal = sta.signal;
+	sinfo->tx_failed = le32_to_cpu(sta.txfailed);
+	sinfo->filled |= BIT(NL80211_STA_INFO_SIGNAL) |
+		BIT(NL80211_STA_INFO_TX_FAILED);
+	/* Stock rate codes map to the existing 100-kbit/s rate table.
+	 * The reply has no RX rate, bandwidth or short-GI field.
+	 */
+	for (i = 0; i < ARRAY_SIZE(sprdwl_rates); i++) {
+		if (sprdwl_rates[i].hw_value == sta.txrate) {
+			sinfo->txrate.legacy = sprdwl_rates[i].bitrate;
+			sinfo->filled |= BIT(NL80211_STA_INFO_TX_BITRATE);
+			break;
+		}
+	}
+#else
 	tx_rate = &sta.tx_rate;
 	rx_rate = &sta.rx_rate;
 
@@ -1186,6 +1222,7 @@ static int sprdwl_cfg80211_get_station(struct wiphy *wiphy,
 				tx_rate->mcs, tx_rate->flags,
 				sinfo->rxrate.legacy,
 				rx_rate->mcs, rx_rate->flags);
+#endif
 out:
 	return ret;
 }
@@ -3611,7 +3648,9 @@ void sprdwl_setup_wiphy(struct wiphy *wiphy, struct sprdwl_priv *priv)
 #ifdef RND_MAC_SUPPORT
 	if (!(wfa_cap & SPRDWL_WFA_CAP_NON_RAN_MAC)) {
 		wl_info("\tRandom MAC address scan default supported\n");
+#ifndef SIPC_SUPPORT
 		wiphy->features |= NL80211_FEATURE_SCAN_RANDOM_MAC_ADDR;
+#endif /* Marlin2 has no WIFI_CMD_RND_MAC; do not claim this feature. */
 	}
 #endif
 	wiphy->features |= NL80211_FEATURE_CELL_BASE_REG_HINTS;
@@ -3728,7 +3767,9 @@ void sprdwl_setup_wiphy(struct wiphy *wiphy, struct sprdwl_priv *priv)
 	wiphy_ext_feature_set(wiphy,
 		NL80211_EXT_FEATURE_SCHED_SCAN_RELATIVE_RSSI);
 #endif
+#ifndef SIPC_SUPPORT
 	wiphy->features |= NL80211_FEATURE_SAE;
+#endif /* Marlin2 has no SAE command; avoid WPA2 -> SAE auto-upgrade. */
 }
 
 static void sprdwl_check_intf_ops(struct sprdwl_if_ops *ops)

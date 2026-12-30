@@ -1057,7 +1057,16 @@ int sprdwl_open_fw(struct sprdwl_priv *priv, u8 *vif_ctx_id,
 {
 	struct sprdwl_msg_buf *msg;
 	struct sprdwl_cmd_open *p;
+#ifndef SIPC_SUPPORT
 	u16 rlen = 1;
+#else
+	/* Marlin2 uses the fixed interface mode in the common header;
+	 * unlike Marlin3 it does not allocate a context for an OPEN at 0.
+	 * Using 0 for both STA/P2P overwrites the STA MAC with the P2P MAC.
+	 * Stock sprdwl_init_fw passes mode as both header and payload.
+	 */
+	*vif_ctx_id = mode;
+#endif
 
 	msg = sprdwl_cmd_getbuf(priv, sizeof(*p), *vif_ctx_id,
 				SPRDWL_HEAD_RSP, WIFI_CMD_OPEN);
@@ -1081,8 +1090,12 @@ int sprdwl_open_fw(struct sprdwl_priv *priv, u8 *vif_ctx_id,
 		wfa_cap = 0;
 	}
 
+#ifdef SIPC_SUPPORT
+	return sprdwl_cmd_send_recv(priv, msg, CMD_WAIT_TIMEOUT, NULL, NULL);
+#else
 	return sprdwl_cmd_send_recv(priv, msg, CMD_WAIT_TIMEOUT,
 				    vif_ctx_id, &rlen);
+#endif
 }
 
 int sprdwl_close_fw(struct sprdwl_priv *priv, u8 vif_ctx_id, u8 mode)
@@ -1143,10 +1156,14 @@ int sprdwl_add_key(struct sprdwl_priv *priv, u8 vif_ctx_id, const u8 *key_data,
 	p->cypher_type = cypher_type;
 	p->key_len = key_len;
 	if (key_seq) {
+#ifdef SIPC_SUPPORT
+		memcpy(p->keyseq, key_seq, sizeof(p->keyseq));
+#else
 		if (SPRDWL_CIPHER_WAPI == cypher_type)
 			memcpy(p->keyseq, key_seq, WAPI_PN_SIZE);
 		else
 			memcpy(p->keyseq, key_seq, 8);
+#endif
 	}
 	if (mac_addr)
 		ether_addr_copy(p->mac, mac_addr);
@@ -1223,21 +1240,72 @@ int sprdwl_set_rekey_data(struct sprdwl_priv *priv, u8 vif_ctx_id,
 	 return sprdwl_cmd_send_recv(priv, msg, CMD_WAIT_TIMEOUT, NULL, NULL);
 }
 
+#ifdef SIPC_SUPPORT
+/* Marlin2_17A_RLS1_W19.37.2 host_config.c:2573 asserts when the
+ * host's Extended Capabilities IE (127) exceeds seven octets. Android
+ * 12 supplies a longer IE in probe/association requests. Preserve all
+ * other IEs, but do not advertise extension bits this firmware cannot
+ * merge into its management-frame template. NULL dst validates/sizes.
+ */
+static int sprdwl_marlin2_copy_ies(u8 *dst, const u8 *ie, u16 len)
+{
+	u16 pos = 0, out = 0;
+	u8 payload;
+
+	while (pos < len) {
+		if (len - pos < 2 || ie[pos + 1] > len - pos - 2)
+			return -EINVAL;
+		payload = ie[pos + 1];
+		if (ie[pos] == WLAN_EID_EXT_CAPABILITY && payload > 7)
+			payload = 7;
+		if (dst) {
+			dst[out] = ie[pos];
+			dst[out + 1] = payload;
+			memcpy(dst + out + 2, ie + pos + 2, payload);
+		}
+		out += payload + 2;
+		pos += ie[pos + 1] + 2;
+	}
+	return out;
+}
+#endif
+
 int sprdwl_set_ie(struct sprdwl_priv *priv, u8 vif_ctx_id, u8 type,
 		  const u8 *ie, u16 len)
 {
 	struct sprdwl_msg_buf *msg;
 	struct sprdwl_cmd_set_ie *p;
+	u16 wire_len = len;
+#ifdef SIPC_SUPPORT
+	bool legacy_ies = type == SPRDWL_IE_PROBE_REQ ||
+			  type == SPRDWL_IE_ASSOC_REQ;
+	int ret;
 
-	msg = sprdwl_cmd_getbuf(priv, sizeof(*p) + len, vif_ctx_id,
+	if (legacy_ies) {
+		ret = sprdwl_marlin2_copy_ies(NULL, ie, len);
+		if (ret < 0)
+			return ret;
+		wire_len = ret;
+		if (wire_len != len)
+			wl_info("Marlin2 IE type %u: %u -> %u bytes (extcap limit)\n",
+				type, len, wire_len);
+	}
+#endif
+
+	msg = sprdwl_cmd_getbuf(priv, sizeof(*p) + wire_len, vif_ctx_id,
 				SPRDWL_HEAD_RSP, WIFI_CMD_SET_IE);
 	if (!msg)
 		return -ENOMEM;
 
 	p = (struct sprdwl_cmd_set_ie *)msg->data;
 	p->type = type;
-	p->len = len;
-	memcpy(p->data, ie, len);
+	p->len = cpu_to_le16(wire_len);
+#ifdef SIPC_SUPPORT
+	if (legacy_ies)
+		sprdwl_marlin2_copy_ies(p->data, ie, len);
+	else
+#endif
+		memcpy(p->data, ie, len);
 
 	return sprdwl_cmd_send_recv(priv, msg, CMD_WAIT_TIMEOUT, NULL, NULL);
 }
@@ -1310,6 +1378,10 @@ int sprdwl_get_station(struct sprdwl_priv *priv, u8 vif_ctx_id,
 	if (!msg)
 		return -ENOMEM;
 	ret = sprdwl_cmd_send_recv(priv, msg, CMD_WAIT_TIMEOUT, r_buf, &r_len);
+#ifdef SIPC_SUPPORT
+	if (!ret && r_len != sizeof(*sta))
+		return -EMSGSIZE;
+#endif
 
 	return ret;
 }
@@ -1337,16 +1409,28 @@ int sprdwl_scan(struct sprdwl_priv *priv, u8 vif_ctx_id,
 	struct sprdwl_cmd_scan *p;
 	struct sprdwl_cmd_rsp_state_code state;
 	u16 rlen;
-	u32 data_len, chns_len_5g;
+	u32 data_len;
+#ifndef SIPC_SUPPORT
+	u32 chns_len_5g;
 
 	struct sprdwl_5g_chn {
 		u16 n_5g_chn;
 		u16 chns[0];
 	} *ext_5g;
+#endif
 
+#ifdef SIPC_SUPPORT
+	/* Qin Marlin2 stock sprdwl_scan allocates exactly 10 + ssid_len
+	 * bytes (stock 4.4 module, 0x8710). It has no Marlin3 5 GHz tail.
+	 * No random-address flag is advertised until the stock inline MAC
+	 * payload is implemented.
+	 */
+	data_len = sizeof(*p) + ssid_len;
+#else
 	chns_len_5g = chn_count_5g * sizeof(*chns_5g);
 	data_len = sizeof(*p) + ssid_len + chns_len_5g +
 		sizeof(ext_5g->n_5g_chn);
+#endif
 	msg = sprdwl_cmd_getbuf(priv, data_len, vif_ctx_id,
 				SPRDWL_HEAD_RSP, WIFI_CMD_SCAN);
 	if (!msg)
@@ -1359,6 +1443,7 @@ int sprdwl_scan(struct sprdwl_priv *priv, u8 vif_ctx_id,
 		p->ssid_len = cpu_to_le16(ssid_len);
 	}
 
+#ifndef SIPC_SUPPORT
 	ext_5g = (struct sprdwl_5g_chn *)(p->ssid + ssid_len);
 	if (chn_count_5g > 0) {
 		ext_5g->n_5g_chn = chn_count_5g;
@@ -1366,6 +1451,7 @@ int sprdwl_scan(struct sprdwl_priv *priv, u8 vif_ctx_id,
 	} else {
 		ext_5g->n_5g_chn = 0;
 	}
+#endif
 
 	print_hex_dump_debug("scan hex:", DUMP_PREFIX_OFFSET,
 			     16, 1, p, data_len, true);
@@ -2732,7 +2818,7 @@ unsigned short sprdwl_rx_rsp_process(struct sprdwl_priv *priv, u8 *msg)
 
 	/* 2048 use mac */
 	/*TODO here ctx_id range*/
-	if (hdr->common.ctx_id > STAP_MODE_P2P_DEVICE ||
+	if (hdr->common.ctx_id > SPRDWL_RX_CTX_MAX ||
 		hdr->cmd_id > WIFI_CMD_MAX ||
 	    plen > 2048) {
 		wl_err("%s wrong CMD_RSP: ctx_id:%d;cmd_id:%d\n",
@@ -3588,7 +3674,7 @@ unsigned short sprdwl_rx_event_process(struct sprdwl_priv *priv, u8 *msg)
 
 	ctx_id = hdr->common.ctx_id;
 	/*TODO ctx_id range*/
-	if (ctx_id > STAP_MODE_P2P_DEVICE) {
+	if (ctx_id > SPRDWL_RX_CTX_MAX) {
 		wl_info("%s invalid ctx_id: %d\n", __func__, ctx_id);
 		return 0;
 	}

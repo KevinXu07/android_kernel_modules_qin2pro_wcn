@@ -446,6 +446,21 @@ static int sprdwl_vendor_get_llstat_handler(struct wiphy *wiphy,
 {
 	struct sk_buff *reply_radio, *reply_iface;
 	struct sprdwl_llstat_data *llst;
+#ifdef SIPC_SUPPORT
+	/* Marlin2 LLSTAT is a packed 89-byte reply. ac_num and the signed
+	 * one-byte RSSI make it incompatible with the Marlin3 structure.
+	 */
+	struct {
+		__le32 beacon_rx;
+		s8 rssi_mgmt;
+		struct {
+			u8 ac_num;
+			__le32 tx_mpdu, rx_mpdu, mpdu_lost, retries;
+		} __packed ac[WIFI_AC_MAX];
+		__le32 on_time, tx_time, rx_time, on_time_scan;
+	} __packed *legacy;
+	struct sprdwl_llstat_data converted = { 0 };
+#endif
 	struct wifi_radio_stat *radio_st;
 	struct wifi_iface_stat *iface_st;
 	struct sprdwl_llstat_radio *dif_radio;
@@ -472,9 +487,33 @@ static int sprdwl_vendor_get_llstat_handler(struct wiphy *wiphy,
 	if (ret)
 		goto out_put_fail;
 
+#ifdef SIPC_SUPPORT
+	legacy = (void *)r_buf;
+	if (r_len != sizeof(*legacy))
+		goto out_put_fail;
+	converted.bcn_rx_cnt = le32_to_cpu(legacy->beacon_rx);
+	converted.rssi_mgmt = legacy->rssi_mgmt;
+	converted.on_time = le32_to_cpu(legacy->on_time);
+	converted.on_time_scan = le32_to_cpu(legacy->on_time_scan);
+	converted.radio_tx_time = le32_to_cpu(legacy->tx_time);
+	converted.radio_rx_time = le32_to_cpu(legacy->rx_time);
+	for (i = 0; i < WIFI_AC_MAX; i++) {
+		converted.ac[i].tx_mpdu = le32_to_cpu(legacy->ac[i].tx_mpdu);
+		converted.ac[i].rx_mpdu = le32_to_cpu(legacy->ac[i].rx_mpdu);
+		converted.ac[i].tx_mpdu_lost = le32_to_cpu(legacy->ac[i].mpdu_lost);
+		converted.ac[i].tx_retries = le32_to_cpu(legacy->ac[i].retries);
+	}
+	llst = &converted;
+	/* As in the stock driver, return firmware totals; Android computes
+	 * deltas itself. Subtracting here causes repeated/reset counters.
+	 */
+	dif_radio->bcn_rx_cnt = llst->bcn_rx_cnt;
+	dif_radio->rssi_mgmt = llst->rssi_mgmt;
+	memcpy(dif_radio->ac, llst->ac, sizeof(dif_radio->ac));
+#else
 	llst = (struct sprdwl_llstat_data *)r_buf;
-
 	calc_radio_dif(dif_radio, llst, &priv->pre_radio);
+#endif
 
 	/*set data for iface struct*/
 	iface_st->info.mode = vif->mode;

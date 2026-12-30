@@ -18,6 +18,13 @@
 #ifndef __SPRDWL_CMD_H__
 #define __SPRDWL_CMD_H__
 
+#ifdef SIPC_SUPPORT
+#define SPRDWL_RX_CTX_MAX (SPRDWL_MODE_MAX - 1)
+#else
+#define SPRDWL_RX_CTX_MAX STAP_MODE_P2P_DEVICE
+#endif
+
+
 #include "msg.h"
 #include <linux/math64.h>
 #include <linux/pm_wakeup.h>
@@ -399,7 +406,14 @@ struct sprdwl_cmd_add_key {
 	u8 key_index;
 	u8 pairwise;
 	u8 mac[ETH_ALEN];
+	#ifdef SIPC_SUPPORT
+	/* Marlin2 KEY has eight sequence bytes: cipher at payload offset 17,
+	 * key length at 18, and key material at 19 (including subcommand).
+	 */
+	u8 keyseq[8];
+#else
 	u8 keyseq[16];
+#endif
 	u8 cypher_type;
 	u8 key_len;
 	u8 value[0];
@@ -469,12 +483,22 @@ struct sprdwl_rate_info {
 
 /* WIFI_CMD_GET_STATION */
 struct sprdwl_cmd_get_station {
+#ifdef SIPC_SUPPORT
+	/* Stock Marlin2 GET_STATION is eight bytes, not two rate_info. */
+	u8 txrate;
+	s8 signal;
+	s8 noise;
+	u8 reserved;
+	__le32 txfailed;
+#else
 	struct sprdwl_rate_info tx_rate;
 	s8 signal;
 	u8 noise;
 	u8 reserved;
 	__le32 txfailed;
 	struct sprdwl_rate_info rx_rate;
+
+#endif
 } __packed;
 
 /* WIFI_CMD_SET_CHANNEL */
