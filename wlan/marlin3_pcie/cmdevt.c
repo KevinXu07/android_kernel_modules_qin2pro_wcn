@@ -495,6 +495,15 @@ static int sprdwl_atcmd_assert(struct sprdwl_priv *priv, u8 vif_ctx_id, u8 cmd_i
 	wl_err("%s ctx_id:%d, cmd_id:%d, reason:%d, cp_asserted:%d\n",
 	       __func__, vif_ctx_id, cmd_id, reason, intf->cp_asserted);
 
+	if (reason == CMD_RSP_TIMEOUT_ERROR) {
+		/* Marlin2 drops unsupported cmds -> timeout is not a CP
+		 * crash. Log and keep the interface alive.
+		 */
+		wl_err("%s cmd_id:%d timeout, NOT asserting CP (marlin2)\n",
+		       __func__, cmd_id);
+		return 1;
+	}
+
 	if (intf->cp_asserted == 0) {
 		intf->cp_asserted = 1;
 

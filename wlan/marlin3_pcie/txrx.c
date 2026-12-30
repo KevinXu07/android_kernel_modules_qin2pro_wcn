@@ -237,8 +237,67 @@ err:
 	intf->stats.rx_dropped++;
 #endif
 }
+
 unsigned short sprdwl_rx_data_process(struct sprdwl_priv *priv,
 				      unsigned char *msg)
 {
-	return 0;
+	struct sprdwl_data_hdr *hdr = (struct sprdwl_data_hdr *)msg;
+	struct sprdwl_vif *vif;
+	struct sk_buff *skb;
+	u8 ctx_id = hdr->common.ctx_id;
+	u8 info1 = hdr->info1;
+	u8 type = info1 & 0xe0;
+	u8 vpart = info1 & 0x1f;
+	u16 plen = SPRDWL_GET_LE16(hdr->plen);
+	u16 paylen;
+	u8 *data;
+
+
+	/* marlin2: ctx_id 1..7, frame class in info1[7:5],
+	 * variable hdr bytes in info1[4:0] following the 8B fixed hdr
+	 */
+	if (!ctx_id || ctx_id > 7 || type > 0x60 ||
+	    plen < sizeof(*hdr) + vpart) {
+		wl_err("%s drop ctx:%d info1:%#x plen:%d\n",
+		       __func__, ctx_id, info1, plen);
+		return 0;
+	}
+	data = msg + sizeof(*hdr) + vpart;
+	paylen = plen - sizeof(*hdr) - vpart;
+
+	vif = ctx_id_to_vif(priv, ctx_id);
+	if (!vif) {
+		wl_err("%s no vif ctx_id:%d\n", __func__, ctx_id);
+		return plen;
+	}
+
+	switch (type) {
+	case 0x00:
+		if (!vif->ndev)
+			break;
+		skb = __netdev_alloc_skb(vif->ndev, paylen + NET_IP_ALIGN,
+					 GFP_ATOMIC);
+		if (!skb) {
+			wl_err("%s alloc skb fail\n", __func__);
+			break;
+		}
+		skb_reserve(skb, NET_IP_ALIGN);
+		skb_put_data(skb, data, paylen);
+		sprdwl_filter_rx_tcp_ack(priv, skb->data, paylen);
+		sprdwl_netif_rx(skb, vif->ndev);
+		break;
+	case 0x40:
+		/* mgmt frame: event hdr trailer at tail of block,
+		 * frame body 12B before data
+		 */
+		sprdwl_event_frame(vif, data, paylen, 1);
+		break;
+	default:
+		wl_err("%s unhandled type %#x ctx %d paylen %d\n",
+		       __func__, type, ctx_id, paylen);
+		break;
+	}
+	sprdwl_put_vif(vif);
+	return plen;
 }
+

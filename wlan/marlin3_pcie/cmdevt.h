@@ -1011,6 +1011,7 @@ struct sprdwl_sae_param {
 int sprdwl_cmd_rsp(struct sprdwl_priv *priv, u8 *msg);
 /*driver & fw API sync function start*/
 int sprdwl_sync_version(struct sprdwl_priv *priv);
+void sprdwl_fake_fw_api_version(struct sprdwl_priv *priv);
 void sprdwl_fill_drv_api_version(struct sprdwl_priv *priv,
 		struct sprdwl_cmd_api_t *drv_api);
 void sprdwl_fill_fw_api_version(struct sprdwl_priv *priv,

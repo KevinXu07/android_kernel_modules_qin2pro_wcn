@@ -2323,7 +2323,12 @@ int sprdwl_intf_init(struct sprdwl_priv *priv, struct sprdwl_intf *intf)
                         __func__, g_intf_sc2355.max_num);
 
                 for (chn = 0; chn < g_intf_sc2355.max_num; chn++) {
+                        wl_err("%s: chn_init ops[%d] channel=%d\n",
+                               __func__, chn,
+                               g_intf_sc2355.hif_ops[chn].channel);
                         ret = sprdwcn_bus_chn_init(&g_intf_sc2355.hif_ops[chn]);
+                        wl_err("%s: chn_init ops[%d] ret=%d\n",
+                               __func__, chn, ret);
                         if (ret < 0)
                                 goto err;
 

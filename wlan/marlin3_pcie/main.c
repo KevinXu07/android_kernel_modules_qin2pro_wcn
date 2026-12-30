@@ -1646,12 +1646,21 @@ int sprdwl_core_init(struct device *dev, struct sprdwl_priv *priv)
 	struct wiphy *wiphy = priv->wiphy;
 	struct wireless_dev *wdev;
 	int ret;
+#ifdef SIPC_SUPPORT
+	/* Marlin2 CP firmware implements neither WIFI_CMD_SYNC_VERSION nor
+	 * WIFI_CMD_DOWNLOAD_INI (calibration data is pushed via wssm at
+	 * power-on). Fake a v1 firmware API table instead.
+	 */
+	sprdwl_fake_fw_api_version(priv);
+	ret = 0;
+#else
 	ret = sprdwl_sync_version(priv);
 	if (ret) {
 		wl_err("SYNC CMD ERROR!!\n");
 		goto out;
 	}
 	sprdwl_download_ini(priv);
+#endif
 	sprdwl_tcp_ack_init(priv);
 	sprdwl_get_fw_info(priv);
 #ifdef RTT_SUPPORT

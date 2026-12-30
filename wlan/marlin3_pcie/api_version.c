@@ -447,6 +447,41 @@ void sprdwl_fill_fw_api_version(struct sprdwl_priv *priv,
 	}
 }
 
+/* Marlin2 CP firmware does not implement WIFI_CMD_SYNC_VERSION, so the
+ * API handshake can never succeed. Pretend the firmware implements v1
+ * of every command: versioned commands then take the compat (legacy)
+ * wire format which matches the Marlin2 protocol.
+ */
+/* Marlin2 (sharkl3_cm4) cmd whitelist, decoded from the stock 4.4
+ * sprdwl_ng.ko. Anything not listed is marked fw_version=0 so
+ * sprdwl_api_available_check drops it before it ever hits the wire.
+ */
+static const u8 marlin2_valid_cmds[] = {
+	1,  2,  3,  4,  5,  6,  7,  8,	/* GET_INFO..REQ_LTE_CONCUR */
+	10, 11, 12, 13, 14, 15, 16,	/* CONNECT..GET_STATION */
+	17, 18, 19, 20,			/* START_AP..SET_WHITELIST */
+	21, 22, 23, 24,			/* TX_MGMT..CANCEL_REMAIN_CHAN */
+	25, 26, 27, 28, 29, 30, 31, 32,	/* SET_IE..WIFI_CMD_11V */
+	33,				/* NPI_MSG */
+	37, 38, 39,			/* ADD_TX_TS..MULTICAST_FILTER */
+	56, 57,				/* LLSTAT, GSCAN */
+	59, 60, 61,			/* VOWIFI, MIRACAST, MAX_STA */
+};
+
+void sprdwl_fake_fw_api_version(struct sprdwl_priv *priv)
+{
+	int count;
+
+	priv->sync_api.main_drv = MAIN_DRV_VERSION;
+	priv->sync_api.main_fw = MAIN_DRV_VERSION;
+	priv->sync_api.compat = DEFAULT_COMPAT;
+	priv->sync_api.api_array = g_api_array;
+	for (count = 0; count < MAX_API; count++)
+		g_api_array[count].fw_version = 0;
+	for (count = 0; count < ARRAY_SIZE(marlin2_valid_cmds); count++)
+		g_api_array[marlin2_valid_cmds[count]].fw_version = 1;
+}
+
 int sprdwl_api_available_check(struct sprdwl_priv *priv,
 			       struct sprdwl_msg_buf *msg)
 {
